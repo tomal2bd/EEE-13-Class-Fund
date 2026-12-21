@@ -7,6 +7,8 @@
   // Weeks: 1-7, 8-14, 15-21, 22-end of month (4 weeks only)
   const ORD = ['1st', '2nd', '3rd', '4th'];
   const START_DAYS = [1, 8, 15, 22];
+  const AHEAD_WEEKS = 10;   // how many weeks after the current week can be paid in advance
+  const MAX_PICK = 15;      // the database accepts at most 15 weeks in one payment
 
   function pad(n) { return String(n).padStart(2, '0'); }
   function todayDhaka() {
@@ -25,6 +27,10 @@
     if (k === 'nagad') return '#f6921e';
     if (k === 'cash') return '#059669';
     return '#e2136e';
+  }
+  // Payments made without a TrxID get a placeholder that starts with NOTRX. Never show it.
+  function realTrx(t) {
+    return t && !/^NOTRX/i.test(String(t)) ? String(t) : '';
   }
 
   // Fund start: before the start date nothing is due. The calendar week that
@@ -95,24 +101,54 @@
     return weekInfoFromIso(monthKey(t.y, t.m) + '-' + pad(START_DAYS[idx]));
   }
 
+  // All weeks from the first fund week up to the current week + AHEAD_WEEKS
+  function payableWeeks() {
+    const fi = fundInfo();
+    const cw = currentWeek();
+    const all = [];
+    let y = Number(fi.firstWeek.slice(0, 4)), m = Number(fi.firstWeek.slice(5, 7));
+    const endY = Number(cw.iso.slice(0, 4)), endM = Number(cw.iso.slice(5, 7));
+    // go until we have passed the current week by AHEAD_WEEKS weeks
+    while (y < endY + 2) {
+      START_DAYS.forEach(day => {
+        const iso = monthKey(y, m) + '-' + pad(day);
+        if (iso < fi.firstWeek) return;
+        all.push(iso);
+      });
+      m++; if (m > 12) { m = 1; y++; }
+      if (y > endY || (y === endY && m > endM)) {
+        if (all.indexOf(cw.iso) !== -1 && all.length - all.indexOf(cw.iso) > AHEAD_WEEKS + 1) break;
+      }
+    }
+    const ci = all.indexOf(cw.iso);
+    const last = ci === -1 ? all.length - 1 : Math.min(all.length - 1, ci + AHEAD_WEEKS);
+    return all.slice(0, last + 1).map(iso => {
+      const w = weekInfoFromIso(iso);
+      w.kind = iso < cw.iso ? 'past' : iso === cw.iso ? 'current' : 'advance';
+      return w;
+    });
+  }
+
+  // week_start -> 'pending' or 'approved'
   async function takenWeeks() {
     const r = await db.from('payment_weeks').select('week_start, payments(status)');
-    const set = new Set();
+    const map = {};
     (r.data || []).forEach(x => {
       const st = x.payments && x.payments.status;
-      if (st === 'pending' || st === 'approved') set.add(x.week_start);
+      if (st === 'approved') map[x.week_start] = 'approved';
+      else if (st === 'pending' && map[x.week_start] !== 'approved') map[x.week_start] = 'pending';
     });
-    return set;
+    return map;
   }
 
   function friendlyError(msg) {
     msg = msg || '';
-    if (/payments_trxid_unique|duplicate key/i.test(msg)) return 'This TrxID has already been used. Please check the TrxID and try again.';
-    if (/already paid or waiting/i.test(msg)) return 'This week is already paid or waiting for approval.';
-    if (/Invalid transaction ID/i.test(msg)) return 'TrxID must be 6 to 20 letters or digits (A-Z, 0-9).';
+    if (/already paid or waiting/i.test(msg)) return 'One of these weeks is already paid or waiting for approval. Please close this window and open it again.';
     if (/Sender number/i.test(msg)) return 'Sender number must be 11 digits and start with 01.';
-    if (/Invalid week/i.test(msg)) return 'This week is not valid.';
-    if (/Select between/i.test(msg)) return 'Please select the week.';
+    if (/Invalid week/i.test(msg)) return 'One of the selected weeks is not valid.';
+    if (/Select between/i.test(msg)) return 'Please select between 1 and ' + MAX_PICK + ' weeks.';
+    if (/not started/i.test(msg)) return 'The fund has not started yet.';
+    if (/not approved|inactive|not found/i.test(msg)) return 'Your account is not active or not approved yet.';
     return 'Could not submit payment: ' + msg;
   }
 
@@ -128,7 +164,7 @@
     }
   }
 
-  // weekIso is optional. If given, the form is for that week. Otherwise it is the current week.
+  // weekIso is optional. If given, that week is already ticked. Otherwise the current week is ticked.
   async function openPay(method, weekIso) {
     const st = EEE.state.settings || {};
     const number = method === 'bKash' ? st.bkash_number : st.nagad_number;
@@ -139,11 +175,19 @@
     // before the fund start date nobody has to pay
     if (!fundInfo().started) { notStartedBox(); return; }
     const weekly = Number(st.weekly_amount || 30);
-    const cw = weekIso ? weekInfoFromIso(weekIso) : currentWeek();
+    const cw = currentWeek();
+    const weeks = payableWeeks();
     const taken = await takenWeeks();
-    const alreadyTaken = taken.has(cw.iso);
-    const typed = { sender: '', trx: '' };
     const brand = brandOf(method);
+
+    const typed = { sender: '' };
+    const picked = new Set();
+    const firstChoice = weekIso || cw.iso;
+    if (weeks.some(w => w.iso === firstChoice) && !taken[firstChoice]) picked.add(firstChoice);
+    else {
+      const firstFree = weeks.find(w => !taken[w.iso]);
+      if (firstFree && !weekIso) picked.add(firstFree.iso);
+    }
 
     const back = el('div', 'modal-back');
     back.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;';
@@ -157,6 +201,12 @@
       const l = el('label', '', text);
       l.style.cssText = 'font-size:16px;font-weight:700;color:#0f172a;margin:0 0 8px;';
       return l;
+    }
+
+    function tag(text, bg, fg) {
+      const s = el('span', '', text);
+      s.style.cssText = 'display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap;background:' + bg + ';color:' + fg + ';';
+      return s;
     }
 
     function draw() {
@@ -181,16 +231,53 @@
       numBox.appendChild(copy);
       box.appendChild(numBox);
 
-      box.appendChild(bigLabel('Payment for'));
-      const weekInfo = el('div', '', cw.name + ' of ' + cw.month);
-      weekInfo.style.cssText = 'font-size:22px;font-weight:800;color:#064e3b;';
-      box.appendChild(weekInfo);
-      const rangeInfo = el('div', '', 'Days ' + cw.range);
-      rangeInfo.style.cssText = 'font-size:16px;font-weight:600;color:#334155;margin:2px 0 18px;';
-      box.appendChild(rangeInfo);
+      box.appendChild(bigLabel('Select the weeks you want to pay for'));
+      const hint = el('div', '', 'You can pay for more than one week in a single payment.');
+      hint.style.cssText = 'font-size:13px;color:#64748b;margin:-4px 0 10px;';
+      box.appendChild(hint);
 
-      if (alreadyTaken) {
-        const note = el('p', 'help', 'This week is already paid or waiting for approval. There is nothing to pay right now.');
+      const freeCount = weeks.filter(w => !taken[w.iso]).length;
+      const list = el('div', '');
+      list.style.cssText = 'border:1px solid #e2e8f0;border-radius:14px;max-height:260px;overflow:auto;margin-bottom:18px;';
+      weeks.forEach(w => {
+        const st2 = taken[w.iso];
+        const row = el('label', '');
+        row.style.cssText = 'display:flex;align-items:center;gap:12px;padding:11px 14px;border-bottom:1px solid #f1f5f9;margin:0;cursor:' + (st2 ? 'default' : 'pointer') + ';background:' + (picked.has(w.iso) ? '#ecfdf5' : '#fff') + ';';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = picked.has(w.iso);
+        cb.disabled = !!st2;
+        cb.style.cssText = 'width:20px;height:20px;margin:0;flex-shrink:0;accent-color:' + brand + ';';
+        cb.addEventListener('change', () => {
+          if (cb.checked) {
+            if (picked.size >= MAX_PICK) { cb.checked = false; toast('You can select at most ' + MAX_PICK + ' weeks at a time.'); return; }
+            picked.add(w.iso);
+          } else picked.delete(w.iso);
+          draw();
+        });
+        row.appendChild(cb);
+
+        const mid = el('div', '');
+        mid.style.cssText = 'flex:1;min-width:0;';
+        const nm = el('div', '', w.name + ' of ' + w.month);
+        nm.style.cssText = 'font-size:15px;font-weight:700;color:#0f172a;';
+        const rg = el('div', '', 'Days ' + w.range);
+        rg.style.cssText = 'font-size:12px;color:#64748b;';
+        mid.appendChild(nm);
+        mid.appendChild(rg);
+        row.appendChild(mid);
+
+        if (st2 === 'approved') row.appendChild(tag('Paid', '#d1fae5', '#047857'));
+        else if (st2 === 'pending') row.appendChild(tag('Pending', '#fef3c7', '#92400e'));
+        else if (w.kind === 'past') row.appendChild(tag('Due', '#fee2e2', '#b91c1c'));
+        else if (w.kind === 'current') row.appendChild(tag('This week', '#dbeafe', '#1d4ed8'));
+        else row.appendChild(tag('Advance', '#ede9fe', '#6d28d9'));
+        list.appendChild(row);
+      });
+      box.appendChild(list);
+
+      if (!freeCount) {
+        const note = el('p', 'help', 'All these weeks are already paid or waiting for approval. There is nothing to pay right now.');
         note.style.fontSize = '15px';
         box.appendChild(note);
         const closeBtn = el('button', 'btn ghost full', 'Close');
@@ -200,10 +287,10 @@
       }
 
       const totalBox = el('div', 'totalbox');
-      totalBox.style.cssText = 'display:flex;justify-content:space-between;align-items:center;background:#d1fae5;border:2px solid #10b981;border-radius:14px;padding:14px 16px;margin-bottom:20px;';
-      const tl = el('span', '', 'Amount to send');
-      tl.style.cssText = 'font-size:17px;font-weight:700;color:#064e3b;';
-      const tv = el('span', '', money(weekly));
+      totalBox.style.cssText = 'display:flex;justify-content:space-between;align-items:center;background:#d1fae5;border:2px solid #10b981;border-radius:14px;padding:14px 16px;margin-bottom:20px;gap:10px;';
+      const tl = el('span', '', 'Amount to send (' + picked.size + ' week' + (picked.size === 1 ? '' : 's') + ')');
+      tl.style.cssText = 'font-size:16px;font-weight:700;color:#064e3b;';
+      const tv = el('span', '', money(weekly * picked.size));
       tv.style.cssText = 'font-size:28px;font-weight:800;color:#047857;';
       totalBox.appendChild(tl);
       totalBox.appendChild(tv);
@@ -211,17 +298,10 @@
 
       box.appendChild(bigLabel('Sender number (the number you sent from)'));
       const sender = el('input'); sender.type = 'tel'; sender.placeholder = '01XXXXXXXXX'; sender.id = 'pay-sender';
-      sender.style.cssText = 'font-size:17px;padding:13px 14px;margin-bottom:18px;';
+      sender.style.cssText = 'font-size:17px;padding:13px 14px;margin-bottom:14px;';
       sender.value = typed.sender;
       sender.addEventListener('input', () => { typed.sender = sender.value; });
       box.appendChild(sender);
-
-      box.appendChild(bigLabel('TrxID (required)'));
-      const trx = el('input'); trx.placeholder = 'e.g. 9H7ABC1234'; trx.id = 'pay-trx';
-      trx.style.cssText = 'font-size:17px;padding:13px 14px;margin-bottom:14px;';
-      trx.value = typed.trx;
-      trx.addEventListener('input', () => { typed.trx = trx.value; });
-      box.appendChild(trx);
 
       const msg = el('p', 'err');
       msg.style.margin = '0 0 10px';
@@ -231,11 +311,11 @@
       submit.style.cssText = 'font-size:16px;padding:14px;background:' + brand + ';';
       submit.addEventListener('click', async () => {
         msg.className = 'err'; msg.textContent = '';
-        const s = sender.value.trim(), t = trx.value.trim().toUpperCase();
+        const s = sender.value.trim();
+        if (!picked.size) { msg.textContent = 'Please select at least one week.'; return; }
         if (!/^01[0-9]{9}$/.test(s)) { msg.textContent = 'Sender number must be 11 digits and start with 01.'; return; }
-        if (!/^[A-Z0-9]{6,20}$/.test(t)) { msg.textContent = 'TrxID is required (6 to 20 letters or digits).'; return; }
         submit.disabled = true; submit.textContent = 'Submitting...';
-        const r = await db.rpc('submit_payment', { p_method: method, p_sender: s, p_trx: t, p_weeks: [cw.iso] });
+        const r = await db.rpc('submit_weekly_payment', { p_method: method, p_sender: s, p_weeks: Array.from(picked).sort() });
         if (r.error) {
           submit.disabled = false; submit.textContent = 'Submit payment';
           msg.textContent = friendlyError(r.error.message);
@@ -265,16 +345,17 @@
     const s = EEE.state.student || {};
     const weeks = EEE.weeksText((p.payment_weeks || []).map(w => w.week_start).sort()) || '-';
     const no = 'R-' + String(p.id).replace(/-/g, '').slice(0, 8).toUpperCase();
-    const rows = [
+    const list = [
       ['Receipt no', no],
       ['Student', s.full_name || '-'],
       ['Class roll', s.roll_no || '-'],
       ['Payment for', weeks],
-      ['Method', p.method || '-'],
-      ['TrxID', p.transaction_id || '-'],
-      ['Submitted', EEE.fmtTime(p.submitted_at)],
-      ['Approved', p.reviewed_at ? EEE.fmtTime(p.reviewed_at) : '-']
-    ].map(r => '<tr><td class="k">' + esc(r[0]) + '</td><td class="v">' + esc(r[1]) + '</td></tr>').join('');
+      ['Method', p.method || '-']
+    ];
+    if (realTrx(p.transaction_id)) list.push(['TrxID', realTrx(p.transaction_id)]);
+    list.push(['Submitted', EEE.fmtTime(p.submitted_at)]);
+    list.push(['Approved', p.reviewed_at ? EEE.fmtTime(p.reviewed_at) : '-']);
+    const rows = list.map(r => '<tr><td class="k">' + esc(r[0]) + '</td><td class="v">' + esc(r[1]) + '</td></tr>').join('');
 
     const html = '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Receipt ' + esc(no) + '</title>' +
       '<meta name="viewport" content="width=device-width, initial-scale=1"><style>' +
@@ -370,16 +451,19 @@
       card.appendChild(w);
     }
 
+    const trx = realTrx(p.transaction_id);
     const sub = el('div', '');
     sub.style.cssText = 'margin-top:6px;font-size:12px;color:#64748b;display:flex;align-items:center;gap:8px;flex-wrap:wrap;word-break:break-all;';
-    sub.appendChild(el('span', '', 'TrxID: ' + (p.transaction_id || '-')));
-    if (p.transaction_id) {
+    if (trx) {
+      sub.appendChild(el('span', '', 'TrxID: ' + trx));
       const cb = el('button', '', 'Copy');
       cb.style.cssText = 'border:1px solid #cbd5e1;background:#fff;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer;color:#334155;';
-      cb.addEventListener('click', () => copyText(p.transaction_id, cb, 'Copy'));
+      cb.addEventListener('click', () => copyText(trx, cb, 'Copy'));
       sub.appendChild(cb);
+      sub.appendChild(el('span', '', '· ' + EEE.fmtTime(p.submitted_at)));
+    } else {
+      sub.appendChild(el('span', '', EEE.fmtTime(p.submitted_at)));
     }
-    sub.appendChild(el('span', '', '· ' + EEE.fmtTime(p.submitted_at)));
     card.appendChild(sub);
 
     if (p.status === 'pending') {
@@ -696,7 +780,7 @@
     box.appendChild(sub);
 
     box.appendChild(welcomeLine('1.  Every week you pay ' + money(weekly) + '. The weeks are the 1st to 7th, 8th to 14th, 15th to 21st, and 22nd to the end of the month.'));
-    box.appendChild(welcomeLine('2.  On the Dashboard, tap bKash or Nagad, send the money to the number shown, then enter your sender number and TrxID.'));
+    box.appendChild(welcomeLine('2.  On the Dashboard, tap bKash or Nagad, send the money to the number shown, select the weeks you are paying for (you can pay more than one week, even in advance), then enter your sender number.'));
     box.appendChild(welcomeLine('3.  The admin checks your payment. You will see it under My Payments, and the bell at the top tells you when it is approved or rejected.'));
     box.appendChild(welcomeLine('4.  After approval you can open a receipt from My Payments.'));
     box.appendChild(welcomeLine('5.  Public Ledger shows all the money coming in and going out, so everything stays transparent.'));

@@ -1113,3 +1113,148 @@
   });
   if (openedFromReset) setTimeout(() => { if (!$('reset-back')) openResetForm(); }, 1200);
 })();
+/* =====================================================
+   Week board: payment buttons always visible
+   (paste at the very end of payments.js)
+   ===================================================== */
+(function () {
+  'use strict';
+  const EEE = window.EEE;
+  if (!EEE) return;
+  const { db, $, el, toast } = EEE;
+
+  const START = [1, 8, 15, 22];
+  const ORD = ['1st', '2nd', '3rd', '4th'];
+  const AHEAD = 10; // same as the payment window
+  const pad = n => String(n).padStart(2, '0');
+
+  const style = document.createElement('style');
+  style.textContent = `
+#pay-board .pb-btns{display:flex;gap:10px;margin:12px 0}
+#pay-board .pb-btns button{flex:1;border:0;border-radius:12px;padding:14px;color:#fff;font-size:15px;font-weight:800;cursor:pointer}
+#pay-board .pb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(135px,1fr));gap:10px}
+#pay-board .pb-week{font:inherit;text-align:left;border-radius:12px;padding:10px 12px;border:2px solid;color:#0f172a}
+#pay-board .pb-week b,#pay-board .pb-week small{display:block}
+#pay-board .pb-week strong{display:block;margin-top:4px;font-size:13px}
+#pay-board .paid{background:#ecfdf5;border-color:#10b981}
+#pay-board .pending{background:#fffbeb;border-color:#f59e0b}
+#pay-board .due{background:#fef2f2;border-color:#ef4444;cursor:pointer}
+#pay-board .advance{background:#f5f3ff;border-color:#a78bfa;cursor:pointer}
+#pay-board .now{box-shadow:0 0 0 3px #2563eb}
+`;
+  document.head.appendChild(style);
+
+  // All weeks from the first fund week up to the current week + AHEAD
+  function weekList() {
+    const fi = EEE.fundInfo();
+    if (!fi.started) return { list: [], current: '' };
+    const [ty, tm, td] = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' }).split('-').map(Number);
+    const current = ty + '-' + pad(tm) + '-' + pad(START.filter(d => d <= td).pop());
+    let y = Number(fi.firstWeek.slice(0, 4));
+    let m = Number(fi.firstWeek.slice(5, 7));
+    const list = [];
+    let ahead = 0;
+    while (ahead < AHEAD) {
+      for (const day of START) {
+        const iso = y + '-' + pad(m) + '-' + pad(day);
+        if (iso < fi.firstWeek) continue;
+        if (iso > current) ahead++;
+        list.push(iso);
+        if (ahead >= AHEAD) break;
+      }
+      m++; if (m > 12) { m = 1; y++; }
+    }
+    return { list, current };
+  }
+
+  function pay(method, iso) { EEE.openPay(method, iso); }
+
+  async function fill(card) {
+    const s = EEE.state.student;
+    if (!s) return;
+    const r = await db.from('payment_weeks')
+      .select('week_start, payments(status)')
+      .eq('student_id', s.id);
+
+    card.innerHTML = '';
+    card.appendChild(el('h2', '', 'Pay weekly fund'));
+
+    const btns = el('div', 'pb-btns');
+    [['bKash', '#e2136e'], ['Nagad', '#f6921e']].forEach(([method, color]) => {
+      const b = el('button', '', 'Pay with ' + method);
+      b.style.background = color;
+      b.addEventListener('click', () => pay(method));
+      btns.appendChild(b);
+    });
+    card.appendChild(btns);
+
+    if (r.error) {
+      card.appendChild(el('p', 'err', 'Could not load weeks: ' + r.error.message));
+      return;
+    }
+    const status = {};
+    (r.data || []).forEach(x => {
+      const st = x.payments && x.payments.status;
+      if (st === 'approved') status[x.week_start] = 'paid';
+      else if (st === 'pending' && status[x.week_start] !== 'paid') status[x.week_start] = 'pending';
+    });
+
+    const { list, current } = weekList();
+    if (!list.length) {
+      card.appendChild(el('p', 'help', 'The fund has not started yet.'));
+      return;
+    }
+    const month = current.slice(0, 7);
+    const grid = el('div', 'pb-grid');
+    list.forEach(iso => {
+      const st = status[iso] || (iso <= current ? 'due' : 'advance');
+      // old paid weeks stay in the payment history, not on the board
+      if (iso.slice(0, 7) < month && st === 'paid') return;
+
+      const free = st === 'due' || st === 'advance';
+      const day = Number(iso.slice(8));
+      const name = ORD[START.indexOf(day)] + ' week';
+      const label = { paid: '✓ Paid', pending: '⏳ Pending', due: 'Due · tap to pay', advance: 'Pay in advance' }[st];
+      const box = el(free ? 'button' : 'div', 'pb-week ' + st + (iso === current ? ' now' : ''));
+      box.appendChild(el('b', '', name + (iso === current ? ' (now)' : '')));
+      box.appendChild(el('small', '', new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })));
+      box.appendChild(el('strong', '', label));
+      if (free) {
+        box.type = 'button';
+        box.addEventListener('click', () => {
+          const bkash = (EEE.state.settings || {}).bkash_number;
+          const nagad = (EEE.state.settings || {}).nagad_number;
+          if (!bkash && !nagad) { toast('Payment numbers are not set yet.'); return; }
+          // opens bKash if set; use the Nagad button above for Nagad
+          pay(bkash ? 'bKash' : 'Nagad', iso);
+        });
+      }
+      grid.appendChild(box);
+    });
+    card.appendChild(grid);
+  }
+
+  function place() {
+    const sec = $('page-mypayments');
+    if (!sec || EEE.state.role !== 'student' || !sec.querySelector('.cards')) return;
+    // the old "Weekly status" card is replaced by the board
+    sec.querySelectorAll(':scope > .card').forEach(c => {
+      const h = c.querySelector('h2');
+      if (h && h.textContent === 'Weekly status') c.remove();
+    });
+    if ($('pay-board')) return;
+    const card = el('div', 'card');
+    card.id = 'pay-board';
+    sec.querySelector('.cards').after(card);
+    fill(card);
+  }
+
+  const page = $('page-mypayments');
+  if (page) new MutationObserver(place).observe(page, { childList: true });
+
+  // keep the bottom payment bar visible for students
+  EEE.refreshHooks.push(async () => {
+    const bar = $('paybar');
+    if (bar && EEE.state.role === 'student') bar.hidden = false;
+  });
+})();

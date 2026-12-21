@@ -1249,8 +1249,8 @@
     fill(card);
   }
 
-  const page = $('page-mypayments');
-  if (page) new MutationObserver(place).observe(page, { childList: true });
+    const pages = $('pages');
+  if (pages) new MutationObserver(place).observe(pages, { childList: true, subtree: true });
 
   // keep the bottom payment bar visible for students
   EEE.refreshHooks.push(async () => {

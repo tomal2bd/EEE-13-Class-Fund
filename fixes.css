@@ -89,3 +89,19 @@
   .mb-lines,.mb-lines i,.side,.top-logo{transition:none!important}
   .side.open #nav .nav,.scrim.show{animation:none!important}
 }
+
+/* ---------- 5. Phone: no blank strip on the right, charts stay inside the card ---------- */
+.main,.pad,#pages>section,.card{min-width:0}
+.main{overflow-x:clip}
+.bars{width:100%;max-width:100%}
+.bar{min-width:0!important}
+.bar>*{max-width:100%}
+@media(max-width:700px){
+  .chartrow{grid-template-columns:minmax(0,1fr)!important}
+  .bars{gap:4px!important;padding:0 2px!important}
+  .bar{font-size:9px!important;overflow:hidden}
+  .bar span{
+    display:block;width:100%;text-align:center;line-height:1.15;
+    white-space:normal!important;overflow-wrap:anywhere;
+  }
+}

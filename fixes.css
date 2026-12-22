@@ -100,10 +100,14 @@
   .chartrow{grid-template-columns:minmax(0,1fr)!important}
   .bars{gap:4px!important;padding:0 2px!important}
   .bar{font-size:9px!important;overflow:hidden}
+  /* app.js puts 13px and nowrap directly on these texts, so !important is needed */
   .bar span{
     display:block;width:100%;text-align:center;line-height:1.15;
-    white-space:normal!important;overflow-wrap:anywhere;
+    font-size:10px!important;
+    white-space:normal!important;
   }
+  /* amount above the bar stays on one line */
+  .bar span:first-child{font-size:9px!important;white-space:nowrap!important}
 }
 
 /* ---------- 6. Phone: dashboard cards from dash.js never wider than the screen ---------- */

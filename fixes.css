@@ -105,3 +105,7 @@
     white-space:normal!important;overflow-wrap:anywhere;
   }
 }
+
+/* ---------- 6. Phone: dashboard cards from dash.js never wider than the screen ---------- */
+#pages .dx-grid{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}
+html,body{overflow-x:clip}

@@ -296,23 +296,35 @@
     onShow: function (page) { buildManual(); if (page && page._fill) page._fill(); }
   });
 
-  /* ============ 3) Dues list ============ */
-  async function renderDues() {
-    const page = $('page-dues');
-    if (!page) return;
+  /* ============ 3) Dues list + "Payment received" ============ */
+  const weeklyAmount = () => Number((EEE.state.settings || {}).weekly_amount || 30);
+
+  // Every approved or pending payment. Read in parts, because Supabase
+  // returns at most 1000 rows in one request.
+  async function loadTaken(studentId) {
+    const taken = {}, pending = {};
+    let from = 0;
+    for (;;) {
+      let q = db.from('payments')
+        .select('id, student_id, status, amount, payment_weeks(week_start)')
+        .in('status', ['approved', 'pending']);
+      if (studentId) q = q.eq('student_id', studentId);
+      const r = await q.order('id').range(from, from + 999);
+      if (r.error) return { error: r.error };
+      if (!r.data.length) break;
+      r.data.forEach(p => {
+        const set = (taken[p.student_id] = taken[p.student_id] || new Set());
+        (p.payment_weeks || []).forEach(w => set.add(w.week_start));
+        if (p.status === 'pending') (pending[p.student_id] = pending[p.student_id] || []).push(p);
+      });
+      from += r.data.length;
+    }
+    return { taken, pending };
+  }
+
+  // all weeks from the fund start date up to today, oldest first
+  function weeksUntilToday() {
     const st = EEE.state.settings || {};
-    page.innerHTML = '';
-    if (!st.start_date) { page.appendChild(el('p', 'empty', 'Set the fund start date in Settings first.')); return; }
-    const r = await db.from('payment_weeks').select('week_start, payments(student_id, status)');
-    if (r.error) { page.appendChild(el('p', 'err', 'Could not load: ' + r.error.message)); return; }
-
-    const taken = {};
-    (r.data || []).forEach(x => {
-      const p = x.payments;
-      if (!p || (p.status !== 'approved' && p.status !== 'pending')) return;
-      (taken[p.student_id] = taken[p.student_id] || new Set()).add(x.week_start);
-    });
-
     const t = today();
     const need = [];
     let [y, m] = st.start_date.split('-').map(Number);
@@ -324,11 +336,151 @@
       });
       m++; if (m > 12) { m = 1; y++; }
     }
-    const weekly = Number(st.weekly_amount || 30);
+    return need;
+  }
+
+  function closeReceive() {
+    const x = $('receive-back');
+    if (x) x.remove();
+  }
+  window.addEventListener('popstate', closeReceive);
+
+  function openReceive(student) {
+    closeReceive();
+    const back = el('div', 'back'); back.id = 'receive-back';
+    const box = el('div', 'modal'); box.style.maxWidth = '440px';
+    back.appendChild(box);
+    box.appendChild(el('h2', '', 'Payment received'));
+    box.appendChild(el('p', 'help', (student.full_name || '-') + (student.roll_no ? ' · Roll ' + student.roll_no : '')));
+
+    const warn = el('div');
+    warn.style.cssText = 'background:#fef3c7;border:1px solid #f59e0b;border-radius:12px;padding:12px;margin-bottom:12px;font-size:14px;';
+    warn.hidden = true;
+    const warnText = el('div');
+    const agreeLabel = el('label');
+    agreeLabel.style.cssText = 'display:flex;gap:8px;align-items:flex-start;margin:10px 0 0;';
+    const agree = el('input'); agree.type = 'checkbox';
+    agree.style.cssText = 'width:20px;height:20px;margin:0;flex-shrink:0;';
+    agreeLabel.appendChild(agree);
+    agreeLabel.appendChild(el('span', '', 'This is different money, not the pending payment.'));
+    warn.appendChild(warnText); warn.appendChild(agreeLabel);
+    box.appendChild(warn);
+
+    const method = el('select');
+    ['bKash', 'Nagad', 'Cash'].forEach(v => { const o = el('option', '', v); o.value = v; method.appendChild(o); });
+    const amount = el('select');
+    const sender = el('input'); sender.type = 'tel'; sender.placeholder = '01XXXXXXXXX'; sender.maxLength = 11;
+    addField(box, 'Method', method);
+    addField(box, 'Amount', amount);
+    addField(box, 'Sender number (optional)', sender);
+
+    const preview = el('div', 'sendbox', 'Loading weeks...');
+    box.appendChild(preview);
+    const msg = el('p', 'err');
+    box.appendChild(msg);
+    const row = el('div', 'mrow');
+    const cancel = el('button', 'btn ghost', 'Cancel');
+    const ok = el('button', 'btn', 'Confirm');
+    ok.disabled = true;
+    row.appendChild(cancel); row.appendChild(ok);
+    box.appendChild(row);
+    document.body.appendChild(back);
+
+    let due = [], pend = [], busy = false;
+    const chosen = () => due.slice(0, Number(amount.value || 0));
+    const pendKey = () => pend.map(p => p.id).join(',');
+    const canSave = () => chosen().length > 0 && (!pend.length || agree.checked);
+
+    function draw() {
+      const list = chosen();
+      preview.innerHTML = '';
+      if (!list.length) preview.textContent = 'No unpaid weeks. Nothing to add.';
+      else {
+        preview.appendChild(el('b', '', 'These weeks will be marked paid (oldest first):'));
+        preview.appendChild(el('div', '', EEE.weeksText(list)));
+        preview.appendChild(el('b', '', 'Total: ' + money(list.length * weeklyAmount())));
+      }
+      ok.disabled = busy || !canSave();
+    }
+
+    async function load() {
+      const r = await loadTaken(student.id);
+      if (r.error) { msg.textContent = 'Could not load: ' + r.error.message; return false; }
+      const got = r.taken[student.id] || new Set();
+      const keep = Number(amount.value || 1);
+      due = weeksUntilToday().filter(w => !got.has(w));
+      pend = r.pending[student.id] || [];
+      amount.innerHTML = '';
+      due.forEach((w, i) => {
+        const o = el('option', '', money((i + 1) * weeklyAmount()) + ' (' + (i + 1) + ' week' + (i ? 's' : '') + ')');
+        o.value = String(i + 1); amount.appendChild(o);
+      });
+      if (due.length) amount.value = String(Math.min(keep, due.length));
+      warn.hidden = !pend.length;
+      if (pend.length) {
+        const sum = pend.reduce((a, p) => a + Number(p.amount || 0), 0);
+        warnText.textContent = '⚠ This student has ' + pend.length + ' pending payment(s), ' + money(sum) +
+          '. If this is the same money, press Cancel and approve it on the Review page.';
+      }
+      draw();
+      return true;
+    }
+
+    amount.addEventListener('change', draw);
+    agree.addEventListener('change', draw);
+    cancel.addEventListener('click', () => { if (!busy) closeReceive(); });
+
+    ok.addEventListener('click', async () => {
+      if (busy || !canSave()) return;
+      msg.textContent = '';
+      const num = sender.value.trim();
+      if (num && !/^01[0-9]{9}$/.test(num)) { msg.textContent = 'Sender number must be 11 digits and start with 01.'; return; }
+      busy = true; ok.disabled = true; ok.textContent = 'Saving...';
+      const stop = text => { busy = false; ok.textContent = 'Confirm'; msg.textContent = text; draw(); };
+
+      // check again, in case something changed while this box was open
+      const before = chosen().join(), pendBefore = pendKey();
+      if (!(await load())) { stop(msg.textContent); return; }
+      if (chosen().join() !== before || pendKey() !== pendBefore) {
+        agree.checked = false;
+        stop('Payments changed just now. Please check again and press Confirm.');
+        return;
+      }
+      const r = await db.rpc('admin_add_payment', {
+        p_student_id: student.id, p_method: method.value,
+        p_weeks: chosen(), p_note: num ? 'Sender: ' + num : null
+      });
+      if (r.error) {
+        stop(/already/i.test(r.error.message) ? 'One of these weeks is already paid or pending.' : 'Could not add: ' + r.error.message);
+        return;
+      }
+      closeReceive();
+      toast('Payment added and approved.');
+      try { if (EEE.refresh) await EEE.refresh(); } catch (e) { console.error(e); }
+      renderDues();
+    });
+
+    load();
+  }
+
+  let duesRun = 0;
+  async function renderDues() {
+    const page = $('page-dues');
+    if (!page || !isAdmin()) return;
+    const run = ++duesRun;
+    const st = EEE.state.settings || {};
+    if (!st.start_date) { page.innerHTML = ''; page.appendChild(el('p', 'empty', 'Set the fund start date in Settings first.')); return; }
+    const r = await loadTaken();
+    if (run !== duesRun) return;   // a newer refresh is already running
+    page.innerHTML = '';
+    if (r.error) { page.appendChild(el('p', 'err', 'Could not load: ' + r.error.message)); return; }
+
+    const need = weeksUntilToday();
+    const weekly = weeklyAmount();
     const rows = EEE.getMembers().filter(x => x.is_active && x.approved).map(s => {
-      const got = taken[s.id] || new Set();
+      const got = r.taken[s.id] || new Set();
       const due = need.filter(w => !got.has(w)).length;
-      return { s, paid: need.length - due, due };
+      return { s, paid: need.length - due, due, pending: !!r.pending[s.id] };
     }).sort((a, b) => b.due - a.due);
 
     const grand = rows.reduce((a, x) => a + x.due * weekly, 0);
@@ -341,7 +493,23 @@
     const tb = el('tbody'); table.appendChild(tb); wrap.appendChild(table); card.appendChild(wrap);
     page.appendChild(card);
     EEE.fill(tb, rows, [
-      x => x.s.full_name || '-', x => x.s.roll_no || '-', x => String(x.paid),
+      x => {
+        const d = el('div');
+        d.appendChild(el('div', '', x.s.full_name || '-'));
+        if (x.due) {
+          const b = el('button', 'btn sm', 'Payment received');
+          b.style.cssText = 'margin-top:6px;white-space:nowrap;';
+          b.addEventListener('click', () => openReceive(x.s));
+          d.appendChild(b);
+        }
+        if (x.pending) {
+          const p = el('div', '', '⚠ Has pending payment');
+          p.style.cssText = 'color:#b45309;font-size:12px;margin-top:4px;';
+          d.appendChild(p);
+        }
+        return d;
+      },
+      x => x.s.roll_no || '-', x => String(x.paid),
       x => EEE.pill(String(x.due), x.due ? 'no' : 'ok'), x => money(x.due * weekly)
     ], 'No active members');
   }
@@ -710,6 +878,8 @@
     pUI = {};
     pData = { full_name: '', phone: '', designation: '' };
     mSel.clear();
+    closeReceive();
+    duesRun++;
     ['page-manual', 'page-paylog', 'page-adminprofile', 'page-dues'].forEach(id => {
       const p = $(id);
       if (p) p.innerHTML = '';

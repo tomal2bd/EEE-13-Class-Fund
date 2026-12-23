@@ -113,3 +113,26 @@
 /* ---------- 6. Phone: dashboard cards from dash.js never wider than the screen ---------- */
 #pages .dx-grid{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}
 html,body{overflow-x:clip}
+
+/* ---------- 7. Phone: Payment Log as small stat cards + one card per payment ---------- */
+.plog-list{display:none}
+@media(max-width:700px){
+  #page-paylog .cards{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px}
+  #page-paylog .cards .card{padding:10px 6px;border-radius:12px;justify-content:center;text-align:center;min-width:0}
+  #page-paylog .cards .lbl{font-size:11px;line-height:1.3}
+  #page-paylog .cards .val{font-size:17px}
+  #page-paylog > .card{padding:14px 12px}
+  #page-paylog .tools{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  #page-paylog .tools input{grid-column:1/-1;max-width:none}
+  #page-paylog .tools select{min-width:0!important;width:100%!important}
+  /* style.css hides all placeholders, so this one box is switched back on */
+  #page-paylog .tools input::placeholder{color:#64748b!important;opacity:1!important}
+  #page-paylog .plog-table{display:none}
+  .plog-list{display:block}
+  .plog-item{border:1px solid var(--b);border-radius:14px;padding:12px;margin-bottom:10px;overflow-wrap:anywhere}
+  .plog-line{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px}
+  .plog-name{font-size:15px;min-width:0}
+  .plog-amt{font-size:18px;color:var(--g3);white-space:nowrap}
+  .plog-weeks{font-size:14px;font-weight:600;margin-bottom:4px}
+  .plog-sub{font-size:13px;color:var(--m);line-height:1.6}
+}

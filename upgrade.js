@@ -19,28 +19,44 @@ body.up-student #dx-n .dx-notice{display:none}
   document.head.appendChild(style);
 
   /* ---------- 1) scrolling notice headline ---------- */
-  async function ticker() {
-    const hello = $('hello');
-    if (!hello || !role()) return;
-    document.body.classList.toggle('up-student', role() === 'student');
-    let bar = $('up-tick');
-    if (!bar) {
-      bar = el('div'); bar.id = 'up-tick'; bar.hidden = true;
-      bar.appendChild(el('b', '', '📢 Notice'));
-      const vp = el('div', 'vp');
-      vp.appendChild(el('span'));
-      bar.appendChild(vp);
-      hello.parentNode.insertBefore(bar, hello);
-    }
-    const r = await db.from('notices').select('message').order('created_at', { ascending: false }).limit(10);
-    if (r.error) return;
-    const text = (r.data || []).map(n => n.message).join('     •     ');
+  // The bar is placed as soon as the page opens, with the last notice saved
+  // on this phone, so it does not appear late and push the dashboard down.
+  const SAVED = 'eee13_tick';
+  function setTick(bar, text) {
     const span = bar.querySelector('span');
     bar.hidden = !text;
     if (span.textContent !== text) {
       span.textContent = text;
       span.style.animationDuration = Math.max(12, Math.round(text.length / 5)) + 's';
     }
+  }
+  function tickBar() {
+    let bar = $('up-tick');
+    if (bar) return bar;
+    const hello = $('hello');
+    if (!hello) return null;
+    bar = el('div', 'dx-sec'); bar.id = 'up-tick'; bar.hidden = true;
+    bar.appendChild(el('b', '', '📢 Notice'));
+    const vp = el('div', 'vp');
+    vp.appendChild(el('span'));
+    bar.appendChild(vp);
+    hello.parentNode.insertBefore(bar, hello);
+    let saved = '';
+    try { saved = localStorage.getItem(SAVED) || ''; } catch (e) { /* ignore */ }
+    setTick(bar, saved);
+    return bar;
+  }
+  tickBar();
+
+  async function ticker() {
+    const bar = tickBar();
+    if (!bar || !role()) return;
+    document.body.classList.toggle('up-student', role() === 'student');
+    const r = await db.from('notices').select('message').order('created_at', { ascending: false }).limit(10);
+    if (r.error) return;
+    const text = (r.data || []).map(n => n.message).join('     •     ');
+    setTick(bar, text);
+    try { localStorage.setItem(SAVED, text); } catch (e) { /* ignore */ }
   }
 
   /* ---------- 2) admin notification box with Approve / Reject ---------- */

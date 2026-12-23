@@ -202,6 +202,27 @@
   /* ============ 2) Manual payment entry (cash) ============ */
   let mBuilt = false;
   const mSel = new Set();
+  const ADVANCE = 10;   // how many future weeks can be paid in advance
+
+  // weeks from the fund start date up to today, plus the advance weeks
+  function weeksForEntry() {
+    const list = weeksUntilToday();
+    const t = today();
+    const nowIso = t.y + '-' + pad(t.m) + '-' + pad(t.d);
+    const startIso = String((EEE.state.settings || {}).start_date);
+    let y = t.y, m = t.m, added = 0;
+    while (added < ADVANCE) {
+      START.forEach(day => {
+        const iso = y + '-' + pad(m) + '-' + pad(day);
+        const lastDay = y + '-' + pad(m) + '-' + pad(day === 22 ? dim(y, m) : day + 6);
+        if (added < ADVANCE && iso > nowIso && lastDay >= startIso) { list.push(iso); added++; }
+      });
+      m++; if (m > 12) { m = 1; y++; }
+    }
+    return list;
+  }
+  const weekName = iso => ORD[START.indexOf(Number(iso.slice(8)))] + ' week';
+  const monthName = iso => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
 
   function buildManual() {
     const page = $('page-manual');
@@ -215,17 +236,19 @@
     const stu = el('select');
     const method = el('select');
     ['Cash', 'bKash', 'Nagad'].forEach(m => { const o = el('option', '', m); o.value = m; method.appendChild(o); });
-    const t = today();
-    const month = el('input'); month.type = 'month'; month.value = t.y + '-' + pad(t.m);
+    const amount = el('input'); amount.type = 'number'; amount.min = '0'; amount.inputMode = 'numeric'; amount.placeholder = 'e.g. 150';
     const note = el('input'); note.placeholder = 'Note (optional)';
     addField(grid, 'Student', stu);
     addField(grid, 'Method', method);
-    addField(grid, 'Month', month);
+    addField(grid, 'Amount received (৳)', amount);
     addField(grid, 'Note', note);
     card.appendChild(grid);
 
+    const info = el('div');
+    info.style.cssText = 'background:#f1f5f9;border-radius:12px;padding:12px;margin-bottom:12px;font-size:14px;font-weight:600;';
+    card.appendChild(info);
     card.appendChild(el('label', '', 'Weeks'));
-    const weeksBox = el('div'); weeksBox.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;';
+    const weeksBox = el('div'); weeksBox.style.cssText = 'margin-bottom:14px;';
     card.appendChild(weeksBox);
     const total = el('div', 'totalbox');
     card.appendChild(total);
@@ -234,28 +257,90 @@
     card.appendChild(btn); card.appendChild(msg);
     page.appendChild(card);
 
-    function weekly() { return Number((EEE.state.settings || {}).weekly_amount || 30); }
+    // data of the selected student. ready = false until it is loaded.
+    let weeks = [], got = new Set(), pend = [], ready = false, run = 0;
+
+    const free = () => weeks.filter(w => !got.has(w));
+    // money typed that does not match the selected weeks
+    const mismatch = () => amount.value !== '' && Number(amount.value) !== mSel.size * weeklyAmount();
+
     function updTotal() {
       total.innerHTML = '';
       total.appendChild(el('span', '', mSel.size + ' week(s)'));
-      total.appendChild(el('span', '', money(mSel.size * weekly())));
+      total.appendChild(el('span', '', money(mSel.size * weeklyAmount())));
+      msg.className = 'err';
+      msg.textContent = ready && mismatch()
+        ? 'Amount does not match. Selected weeks = ' + money(mSel.size * weeklyAmount()) + '. Use a multiple of ' + money(weeklyAmount()) + '.'
+        : '';
+      btn.disabled = !ready || !mSel.size || mismatch();
     }
+
     function drawWeeks() {
       weeksBox.innerHTML = '';
-      const [y, m] = month.value.split('-').map(Number);
-      if (!y || !m) return;
-      START.forEach((day, i) => {
-        if (day > dim(y, m)) return;
-        const iso = y + '-' + pad(m) + '-' + pad(day);
-        const b = el('button', 'btn sm ' + (mSel.has(iso) ? '' : 'ghost'), ORD[i] + ' week');
+      if (!ready) { updTotal(); return; }
+      const pendWeeks = new Set();
+      pend.forEach(p => (p.payment_weeks || []).forEach(w => pendWeeks.add(w.week_start)));
+      let lastMonth = '', row = null;
+      weeks.forEach(iso => {
+        if (iso.slice(0, 7) !== lastMonth) {
+          lastMonth = iso.slice(0, 7);
+          const h = el('div', '', monthName(iso));
+          h.style.cssText = 'font-size:13px;font-weight:700;color:#475569;margin:8px 0 6px;';
+          row = el('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+          weeksBox.appendChild(h); weeksBox.appendChild(row);
+        }
+        const taken = got.has(iso);
+        const mark = taken ? (pendWeeks.has(iso) ? '⏳ ' : '✓ ') : '';
+        const b = el('button', 'btn sm ' + (mSel.has(iso) ? '' : 'ghost'), mark + weekName(iso));
+        if (taken) { b.disabled = true; b.style.opacity = '0.45'; }
         b.addEventListener('click', () => {
           if (mSel.has(iso)) mSel.delete(iso); else mSel.add(iso);
+          amount.value = mSel.size ? String(mSel.size * weeklyAmount()) : '';
           drawWeeks();
         });
-        weeksBox.appendChild(b);
+        row.appendChild(b);
       });
       updTotal();
     }
+
+    // amount typed: select the oldest unpaid weeks first, then advance weeks
+    function pickByAmount() {
+      mSel.clear();
+      const n = Math.floor(Number(amount.value || 0) / weeklyAmount());
+      free().slice(0, Math.max(0, n)).forEach(w => mSel.add(w));
+      drawWeeks();
+    }
+
+    function drawInfo() {
+      const now = weeksUntilToday();
+      const due = now.filter(w => !got.has(w)).length;
+      const ahead = Array.from(got).filter(w => w > (now[now.length - 1] || '')).sort();
+      let text = 'Due: ' + due + ' week(s) = ' + money(due * weeklyAmount());
+      if (ahead.length) {
+        const last = ahead[ahead.length - 1];
+        text += ' · Advance up to: ' + weekName(last) + ', ' + monthName(last);
+      }
+      if (pend.length) text += ' · ⚠ ' + pend.length + ' pending payment(s): check the Review page first';
+      info.textContent = text;
+    }
+
+    async function loadStudent() {
+      const mine = ++run;
+      ready = false; mSel.clear(); drawWeeks();
+      if (!(EEE.state.settings || {}).start_date) { info.textContent = 'Set the fund start date in Settings first.'; return false; }
+      if (!stu.value) { info.textContent = 'Select a student to see due and paid weeks.'; return false; }
+      info.textContent = 'Loading...';
+      const r = await loadTaken(stu.value);
+      if (mine !== run) return false;
+      if (r.error) { info.textContent = 'Could not load: ' + r.error.message; return false; }
+      weeks = weeksForEntry();
+      got = r.taken[stu.value] || new Set();
+      pend = r.pending[stu.value] || [];
+      ready = true;
+      drawInfo(); pickByAmount();
+      return true;
+    }
+
     function fillStudents() {
       const keep = stu.value;
       stu.innerHTML = '';
@@ -266,29 +351,37 @@
       });
       stu.value = keep;
     }
-    month.addEventListener('change', () => { mSel.clear(); drawWeeks(); });
+
+    stu.addEventListener('change', () => { amount.value = ''; loadStudent(); });
+    amount.addEventListener('input', () => { if (ready) pickByAmount(); });
+
     btn.addEventListener('click', async () => {
-      msg.className = 'err'; msg.textContent = '';
-      if (!stu.value) { msg.textContent = 'Please select a student.'; return; }
-      if (!mSel.size) { msg.textContent = 'Please select at least one week.'; return; }
+      if (!ready || !mSel.size || mismatch()) return;
+      const id = stu.value;
       const name = stu.options[stu.selectedIndex].text;
-      if (!confirm('Add ' + money(mSel.size * weekly()) + ' (' + method.value + ') for ' + name + '?')) return;
+      const chosen = Array.from(mSel).sort();
+      const sum = money(chosen.length * weeklyAmount());
+      let ask = 'Add ' + sum + ' (' + method.value + ') for ' + name + '?\n\nWeeks: ' + EEE.weeksText(chosen);
+      if (pend.length) ask += '\n\nWARNING: this student has a pending payment. Continue only if this is different money.';
+      if (!confirm(ask)) return;
       btn.disabled = true;
       const r = await db.rpc('admin_add_payment', {
-        p_student_id: stu.value, p_method: method.value,
-        p_weeks: Array.from(mSel).sort(), p_note: note.value.trim() || null
+        p_student_id: id, p_method: method.value,
+        p_weeks: chosen, p_note: note.value.trim() || null
       });
-      btn.disabled = false;
       if (r.error) {
-        msg.textContent = /already/i.test(r.error.message) ? 'One of these weeks is already paid or pending.' : 'Could not add: ' + r.error.message;
+        const text = /already/i.test(r.error.message) ? 'One of these weeks is already paid or pending.' : 'Could not add: ' + r.error.message;
+        await loadStudent();
+        msg.className = 'err'; msg.textContent = text;
         return;
       }
-      mSel.clear(); note.value = ''; drawWeeks();
+      amount.value = ''; note.value = '';
       toast('Payment added and approved.');
-      if (EEE.refresh) EEE.refresh();
+      try { if (EEE.refresh) await EEE.refresh(); } catch (e) { console.error(e); }
+      await loadStudent();
     });
-    page._fill = fillStudents;
-    fillStudents(); drawWeeks();
+
+    page._fill = () => { fillStudents(); loadStudent(); };
   }
 
   EEE.addPage('manual', {
@@ -327,12 +420,14 @@
     const st = EEE.state.settings || {};
     const t = today();
     const need = [];
-    let [y, m] = st.start_date.split('-').map(Number);
+    let [y, m, sd] = st.start_date.split('-').map(Number);
+    const first = y + '-' + pad(m) + '-' + pad(START.filter(d => d <= sd).pop());
     while (y < t.y || (y === t.y && m <= t.m)) {
       START.forEach(day => {
         if (day > dim(y, m)) return;
         if (y === t.y && m === t.m && day > t.d) return;
-        need.push(y + '-' + pad(m) + '-' + pad(day));
+        const iso = y + '-' + pad(m) + '-' + pad(day);
+        if (iso >= first) need.push(iso);
       });
       m++; if (m > 12) { m = 1; y++; }
     }

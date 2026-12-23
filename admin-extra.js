@@ -530,6 +530,26 @@
     if (lBuilt) lRender();
   }
 
+  // phone view: one card for each payment. NOTRX / MANUAL codes are only hidden, never changed.
+  function lCard(p) {
+    const c = el('div', 'plog-item');
+    const top = el('div', 'plog-line');
+    top.appendChild(el('b', 'plog-name', (p.students && p.students.full_name) || '-'));
+    top.appendChild(el('b', 'plog-amt', money(p.amount)));
+    const mid = el('div', 'plog-line');
+    mid.appendChild(mBadge(p.method));
+    mid.appendChild(statusPill(p.status));
+    c.appendChild(top); c.appendChild(mid);
+    c.appendChild(el('div', 'plog-weeks', EEE.weeksText((p.payment_weeks || []).map(w => w.week_start).sort()) || '-'));
+    c.appendChild(el('div', 'plog-sub', EEE.fmtTime(p.submitted_at)));
+    const trx = String(p.transaction_id || '');
+    const real = trx && !/^(NOTRX|MANUAL)/i.test(trx);
+    const cash = String(p.method).toLowerCase() === 'cash';
+    c.appendChild(el('div', 'plog-sub', real ? 'TrxID: ' + trx : (cash ? 'Cash entry' : '—')));
+    if (p.sender_number) c.appendChild(el('div', 'plog-sub', 'Sender: ' + p.sender_number));
+    return c;
+  }
+
   function lRender() {
     const approved = lRows.filter(p => p.status === 'approved');
     lUI.cards.innerHTML = '';
@@ -568,6 +588,9 @@
       p => p.sender_number || '-',
       p => statusPill(p.status)
     ], 'No payments found');
+    lUI.list.innerHTML = '';
+    shown.forEach(p => lUI.list.appendChild(lCard(p)));
+    if (!shown.length) lUI.list.appendChild(el('p', 'empty', 'No payments found'));
     lUI.count.textContent = 'Showing ' + shown.length + ' of ' + list.length + ' payments';
     lUI.more.hidden = list.length <= L_LIMIT;
     lUI.more.textContent = lOpen ? 'Show less' : 'Show more (' + (list.length - L_LIMIT) + ')';
@@ -583,7 +606,7 @@
     const card = el('div', 'card');
     card.appendChild(el('h2', '', 'All payments by method'));
     const tools = el('div', 'tools');
-    const q = el('input'); q.placeholder = 'Search name, TrxID or sender number';
+    const q = el('input'); q.placeholder = 'Search name or number';
     const method = el('select');
     [['all', 'All methods'], ['bkash', 'bKash'], ['nagad', 'Nagad'], ['cash', 'Cash']].forEach(([v, t]) => {
       const o = el('option', '', t); o.value = v; method.appendChild(o);
@@ -597,17 +620,19 @@
     card.appendChild(tools);
     const count = el('div', 'help', '');
     card.appendChild(count);
-    const wrap = el('div', 'scroll');
+    const wrap = el('div', 'scroll plog-table');
     const table = el('table');
     table.innerHTML = '<thead><tr><th>Submitted</th><th>Student</th><th>Method</th><th>Amount</th><th>Weeks</th><th>TrxID</th><th>Sender</th><th>Status</th></tr></thead>';
     const tbody = el('tbody');
     table.appendChild(tbody); wrap.appendChild(table); card.appendChild(wrap);
+    const items = el('div', 'plog-list');
+    card.appendChild(items);
     const more = el('button', 'btn ghost full', 'Show more');
     more.style.marginTop = '12px'; more.hidden = true;
     card.appendChild(more);
     page.appendChild(card);
 
-    lUI = { cards, q, method, status, count, tbody, more };
+    lUI = { cards, q, method, status, count, tbody, more, list: items };
     q.addEventListener('input', () => { lOpen = false; lRender(); });
     method.addEventListener('change', () => { lOpen = false; lRender(); });
     status.addEventListener('change', () => { lOpen = false; lRender(); });
